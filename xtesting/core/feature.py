@@ -16,6 +16,7 @@ helpers to run any python method or any bash command.
 import abc
 import logging
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -103,12 +104,15 @@ class BashFeature(Feature):
             console = kwargs["console"] if "console" in kwargs else False
             # For some tests, we may need to force stop after N sec
             max_duration = kwargs.get("max_duration")
+            shell = kwargs.get("shell", False)
+            if not shell and isinstance(cmd, str):
+                cmd = shlex.split(cmd)
             if not os.path.isdir(self.res_dir):
                 os.makedirs(self.res_dir)
             with open(self.result_file, 'w', encoding='utf-8') as f_stdout:
                 self.__logger.info("Calling %s", cmd)
                 with subprocess.Popen(
-                        cmd, shell=kwargs.get("shell", False),
+                        cmd, shell=shell,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT) as process:
                     for line in iter(process.stdout.readline, b''):
