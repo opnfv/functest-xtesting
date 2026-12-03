@@ -1,0 +1,33 @@
+name: Tox
+
+on:
+  pull_request:
+    branches: [master, 'stable/**']
+
+permissions:
+  contents: read
+
+jobs:
+  tox:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python interpreters
+        uses: actions/setup-python@v7
+        with:
+          python-version: |
+            3.8
+            3.9
+            3.10
+            3.11
+            3.12
+            3.13
+            3.14
+          allow-prereleases: true
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y enchant-2 libxml2-dev libxslt-dev libffi-dev libjpeg-dev
+          python -m pip install --upgrade pip tox
+      - name: Run tox
+        run: tox
