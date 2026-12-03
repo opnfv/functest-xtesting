@@ -1,0 +1,207 @@
+name: Daily
+
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Image tag to run
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - latest
+          - '2026.1'
+          - '2025.2'
+          - '2025.1'
+          - '2024.2'
+          - '2024.1'
+          - '2023.2'
+          - '2023.1'
+          - zed
+          - yoga
+
+permissions:
+  contents: read
+
+env:
+  DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_NAMESPACE || 'opnfv' }}/xtesting
+  TESTS: first second third fourth fifth sixth eighth nineth
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      run: ${{ steps.select.outputs.run }}
+    steps:
+      - name: Select the Jenkins image tag
+        id: select
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          matrix='{"include":[
+            {"tag":"latest","branch":"master"},
+            {"tag":"2026.1","branch":"stable/2026.1"},
+            {"tag":"2025.2","branch":"stable/2025.2"},
+            {"tag":"2025.1","branch":"stable/2025.1"},
+            {"tag":"2024.2","branch":"stable/2024.2"},
+            {"tag":"2024.1","branch":"stable/2024.1"},
+            {"tag":"2023.2","branch":"stable/2023.2"},
+            {"tag":"2023.1","branch":"stable/2023.1"},
+            {"tag":"zed","branch":"stable/zed"},
+            {"tag":"yoga","branch":"stable/yoga"}
+          ]}'
+          if [ "$EVENT" = workflow_dispatch ] && [ "$TAG" != all ]; then
+            selected=$(printf '%s' "$matrix" | jq -c --arg tag "$TAG" \
+              '{include: [.include[] | select(.tag == $tag)]}')
+          else
+            selected=$(printf '%s' "$matrix" | jq -c .)
+          fi
+          run=false
+          [ "$(printf '%s' "$selected" | jq '.include | length')" -gt 0 ] && run=true
+          echo "matrix=$selected" >> "$GITHUB_OUTPUT"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  campaign:
+    needs: prepare
+    if: needs.prepare.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "${DOCKERHUB_USERNAME:-}" ] && [ -n "${DOCKERHUB_TOKEN:-}" ]; then
+            printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+          else
+            echo "Docker Hub credentials are not configured; pulling anonymously"
+          fi
+      - name: Pull the published image
+        run: docker pull "${DOCKERHUB_IMAGE}:${{ matrix.tag }}"
+      - name: Start local MinIO and TestDB
+        run: |
+          set -euo pipefail
+          docker network inspect xtesting >/dev/null 2>&1 || docker network create xtesting
+          sudo rm -rf /tmp/xtesting-mongo /tmp/xtesting-minio
+          mkdir -p /tmp/xtesting-mongo /tmp/xtesting-minio
+          chmod 777 /tmp/xtesting-mongo /tmp/xtesting-minio
+          docker run -d --name mongo --network xtesting \
+            -e MONGO_INITDB_ROOT_USERNAME=xtesting \
+            -e MONGO_INITDB_ROOT_PASSWORD=xtesting \
+            -v /tmp/xtesting-mongo:/data/db \
+            mongo:8.0.6
+          for i in $(seq 1 30); do
+            docker exec mongo mongosh --quiet --eval 'db.adminCommand("ping").ok' >/dev/null 2>&1 && break
+            if [ "$i" -eq 30 ]; then docker logs mongo; exit 1; fi
+            sleep 2
+          done
+          docker run -d --name minio --network xtesting --user 0 \
+            -p 9000:9000 -p 9001:9001 \
+            -e MINIO_ACCESS_KEY=xtesting \
+            -e MINIO_SECRET_KEY=xtesting \
+            -e MINIO_ROOT_USER=xtesting \
+            -e MINIO_ROOT_PASSWORD=xtesting \
+            -v /tmp/xtesting-minio:/data \
+            cgr.dev/chainguard/minio:latest server /data --console-address :9001
+          for i in $(seq 1 30); do
+            [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9000/minio/health/live || true)" = 200 ] && break
+            if [ "$i" -eq 30 ]; then docker logs minio; exit 1; fi
+            sleep 2
+          done
+          docker run -d --name testapi --network xtesting \
+            -p 8000:8000 \
+            -e base_url=http://testapi:8000 \
+            -e mongodb_url=mongodb://xtesting:xtesting@mongo:27017 \
+            -e auth=false \
+            opnfv/testapi:kali
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8000/api/v1/results >/dev/null && break
+            if [ "$i" -eq 30 ]; then docker logs testapi; exit 1; fi
+            sleep 2
+          done
+          api=http://127.0.0.1:8000/api/v1
+          curl -fsS -X POST "$api/pods" -H 'Content-Type: application/json' -d '{"name":"xtesting"}' >/dev/null
+          curl -fsS -X POST "$api/projects" -H 'Content-Type: application/json' -d '{"name":"xtesting"}' >/dev/null
+          for test in $TESTS; do
+            curl -fsS -X POST "$api/projects/xtesting/cases" -H 'Content-Type: application/json' \
+              -d "{\"name\":\"$test\"}" >/dev/null
+          done
+          docker run -d --name s3www --network xtesting \
+            -p 8181:8080 \
+            -e ENDPOINT=http://minio:9000 \
+            -e ACCESSKEY=xtesting \
+            -e SECRETKEY=xtesting \
+            -e BUCKET=xtesting \
+            opnfv/xtesting-s3www:v0.5.3
+      - name: Run the campaign
+        env:
+          TAG: ${{ matrix.tag }}
+        run: |
+          set -euo pipefail
+          results="${RUNNER_TEMP}/results/${TAG}"
+          sudo mkdir -p "$results"
+          sudo chown 1000:1000 "$results"
+          build_tag="gh-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          job_name="xtesting-${TAG}-daily"
+          for test in $TESTS; do
+            docker run --rm \
+              --network xtesting \
+              -e S3_ENDPOINT_URL=http://minio:9000 \
+              -e S3_DST_URL="s3://xtesting/${build_tag}/${job_name}-${GITHUB_RUN_NUMBER}" \
+              -e HTTP_DST_URL="http://s3www:8080/${build_tag}/${job_name}-${GITHUB_RUN_NUMBER}" \
+              -e TEST_DB_URL=http://testapi:8000/api/v1/results \
+              -e TEST_DB_EXT_URL=http://testapi:8000/api/v1/results \
+              -e NODE_NAME=xtesting \
+              -e BUILD_TAG="$build_tag" \
+              -e AWS_ACCESS_KEY_ID=xtesting \
+              -e AWS_SECRET_ACCESS_KEY=xtesting \
+              -v "${results}:/var/lib/xtesting/results" \
+              "${DOCKERHUB_IMAGE}:${TAG}" run_tests -t "$test" -p -r
+          done
+      - name: Dump all campaign data
+        if: always()
+        env:
+          TAG: ${{ matrix.tag }}
+        run: |
+          set -euo pipefail
+          results="${RUNNER_TEMP}/results/${TAG}"
+          sudo mkdir -p "$results"
+          sudo chown 1000:1000 "$results"
+          docker run --rm \
+            --network xtesting \
+            -e S3_ENDPOINT_URL=http://minio:9000 \
+            -e S3_DST_URL=s3://xtesting \
+            -e HTTP_DST_URL=http://s3www:8080 \
+            -e TEST_DB_URL=http://testapi:8000/api/v1/results \
+            -e TEST_DB_EXT_URL=http://testapi:8000/api/v1/results \
+            -e NODE_NAME=xtesting \
+            -e BUILD_TAG="gh-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            -e AWS_ACCESS_KEY_ID=xtesting \
+            -e AWS_SECRET_ACCESS_KEY=xtesting \
+            -v "${results}:/var/lib/xtesting/results" \
+            "${DOCKERHUB_IMAGE}:${TAG}" zip_campaign
+      - name: Make results readable for the artifact upload
+        if: always()
+        env:
+          TAG: ${{ matrix.tag }}
+        run: |
+          results="${RUNNER_TEMP}/results/${TAG}"
+          if [ -d "$results" ]; then
+            sudo chown -R "$(id -u):$(id -g)" "$results"
+            chmod -R u+rwX "$results"
+          fi
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: xtesting-${{ matrix.tag }}-daily-results
+          path: ${{ runner.temp }}/results/${{ matrix.tag }}

@@ -1,0 +1,115 @@
+name: Security
+
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Image tag to scan
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - latest
+          - '2026.1'
+          - '2025.2'
+          - '2025.1'
+          - '2024.2'
+          - '2024.1'
+          - '2023.2'
+          - '2023.1'
+          - zed
+          - yoga
+
+permissions:
+  contents: read
+
+env:
+  DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_NAMESPACE || 'opnfv' }}/xtesting
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      run: ${{ steps.select.outputs.run }}
+    steps:
+      - name: Select the Jenkins image tag
+        id: select
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          matrix='{"include":[
+            {"tag":"latest","branch":"master"},
+            {"tag":"2026.1","branch":"stable/2026.1"},
+            {"tag":"2025.2","branch":"stable/2025.2"},
+            {"tag":"2025.1","branch":"stable/2025.1"},
+            {"tag":"2024.2","branch":"stable/2024.2"},
+            {"tag":"2024.1","branch":"stable/2024.1"},
+            {"tag":"2023.2","branch":"stable/2023.2"},
+            {"tag":"2023.1","branch":"stable/2023.1"},
+            {"tag":"zed","branch":"stable/zed"},
+            {"tag":"yoga","branch":"stable/yoga"}
+          ]}'
+          if [ "$EVENT" = workflow_dispatch ] && [ "$TAG" != all ]; then
+            selected=$(printf '%s' "$matrix" | jq -c --arg tag "$TAG" \
+              '{include: [.include[] | select(.tag == $tag)]}')
+          else
+            selected=$(printf '%s' "$matrix" | jq -c .)
+          fi
+          run=false
+          [ "$(printf '%s' "$selected" | jq '.include | length')" -gt 0 ] && run=true
+          echo "matrix=$selected" >> "$GITHUB_OUTPUT"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  trivy:
+    needs: prepare
+    if: needs.prepare.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ env.DOCKERHUB_IMAGE }}:${{ matrix.tag }}
+          format: table
+          exit-code: '0'
+
+  grype:
+    needs: prepare
+    if: needs.prepare.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Pull the image
+        run: docker pull "${DOCKERHUB_IMAGE}:${{ matrix.tag }}"
+      - name: Install grype
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh \
+            | sh -s -- -b "${RUNNER_TEMP}/bin"
+          echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
+      - name: Scan the image
+        run: grype -q "${DOCKERHUB_IMAGE}:${{ matrix.tag }}"
+
+  sbom:
+    needs: prepare
+    if: needs.prepare.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Pull the image
+        run: docker pull "${DOCKERHUB_IMAGE}:${{ matrix.tag }}"
+      - name: Install Docker Scout
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/docker/scout-cli/main/install.sh | sh -s --
+      - name: Generate the SBOM
+        run: docker scout sbom "${DOCKERHUB_IMAGE}:${{ matrix.tag }}"
