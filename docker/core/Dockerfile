@@ -2,6 +2,8 @@ FROM alpine:edge
 
 ARG BRANCH=master
 ARG OPENSTACK_TAG=master
+ARG REPO_URL=https://github.com/opnfv/functest-xtesting
+ARG CONSTRAINTS_URL
 
 RUN apk -U upgrade && \
     apk --no-cache add --update python3 py3-pip py3-wheel bash git mailcap libxml2 libxslt ansible && \
@@ -12,15 +14,15 @@ RUN apk -U upgrade && \
     case $(uname -m) in aarch*|arm*) CFLAGS="-O0" \
         pip3 install --break-system-packages --no-cache-dir \
             -cupper-constraints.txt \
-            -chttps://git.opnfv.org/functest-xtesting/plain/upper-constraints.txt?h=$BRANCH \
+            -c${CONSTRAINTS_URL:-https://raw.githubusercontent.com/opnfv/functest-xtesting/$BRANCH/upper-constraints.txt} \
             lxml ;; esac && \
     git init /src/functest-xtesting && \
     (cd /src/functest-xtesting && \
-        git fetch --tags https://gerrit.opnfv.org/gerrit/functest-xtesting $BRANCH && \
+        git fetch --tags ${REPO_URL} $BRANCH && \
         git checkout FETCH_HEAD) && \
     pip3 install --break-system-packages --no-cache-dir --src /src \
         -cupper-constraints.txt \
-        -chttps://git.opnfv.org/functest-xtesting/plain/upper-constraints.txt?h=$BRANCH \
+        -c${CONSTRAINTS_URL:-https://raw.githubusercontent.com/opnfv/functest-xtesting/$BRANCH/upper-constraints.txt} \
         /src/functest-xtesting && \
     rm -r /src/functest-xtesting upper-constraints.txt && \
     addgroup -g 1000 xtesting && adduser -u 1000 -G xtesting -D xtesting && \
