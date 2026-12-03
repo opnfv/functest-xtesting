@@ -1,0 +1,76 @@
+name: Docker
+
+on:
+  push:
+    branches: [master, 'stable/**']
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch to build and push
+        required: true
+        default: master
+        type: choice
+        options:
+          - master
+          - stable/2026.1
+          - stable/2025.2
+          - stable/2025.1
+          - stable/2024.2
+          - stable/2024.1
+          - stable/2023.2
+          - stable/2023.1
+          - stable/zed
+          - stable/yoga
+
+permissions:
+  contents: read
+
+env:
+  DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_NAMESPACE || 'opnfv' }}/xtesting
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve the branch and image tag
+        id: image
+        env:
+          event: ${{ github.event_name }}
+          pushed_branch: ${{ github.ref_name }}
+          dispatch_branch: ${{ inputs.branch }}
+        run: |
+          set -euo pipefail
+          if [ "$event" = workflow_dispatch ]; then
+            branch="$dispatch_branch"
+          else
+            branch="$pushed_branch"
+          fi
+          if [ "$branch" = master ]; then
+            tag=latest
+          else
+            tag="${branch#stable/}"
+            tag="${tag//\//-}"
+          fi
+          {
+            echo "branch=$branch"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.image.outputs.branch }}
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build and push ${{ env.DOCKERHUB_IMAGE }}:${{ steps.image.outputs.tag }}
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/core/Dockerfile
+          push: true
+          tags: ${{ env.DOCKERHUB_IMAGE }}:${{ steps.image.outputs.tag }}
+          build-args: |
+            BRANCH=${{ steps.image.outputs.branch }}
+            REPO_URL=https://github.com/opnfv/functest-xtesting
+            CONSTRAINTS_URL=https://raw.githubusercontent.com/opnfv/functest-xtesting/${{ steps.image.outputs.branch }}/upper-constraints.txt
