@@ -1,6 +1,8 @@
 name: Review
 
 on:
+  push:
+    branches-ignore: [master, 'stable/**']
   pull_request:
     branches: [master, 'stable/**']
   issue_comment:
@@ -26,6 +28,7 @@ jobs:
           head_repo: ${{ github.event.pull_request.head.repo.full_name }}
           base_ref: ${{ github.event.pull_request.base.ref }}
           pull_number: ${{ github.event.pull_request.number }}
+          push_ref: ${{ github.ref }}
           issue_number: ${{ github.event.issue.number }}
           is_pr: ${{ github.event.issue.pull_request != null }}
           comment: ${{ github.event.comment.body }}
@@ -38,6 +41,8 @@ jobs:
           branch=''
           source_repo=''
           build_ref=''
+          source_ref=''
+          constraints_ref=''
           pr_number=''
           if [ "$event" = pull_request ]; then
             enabled=true
@@ -45,6 +50,11 @@ jobs:
             source_repo="$head_repo"
             build_ref="$head_sha"
             pr_number="$pull_number"
+          elif [ "$event" = push ]; then
+            enabled=true
+            branch="${push_ref#refs/heads/}"
+            source_repo="$repo"
+            build_ref="$push_ref"
           elif [ "$event" = issue_comment ]; then
             if [ "$is_pr" = true ]; then
               comment_text=$(printf '%s' "$comment" | tr '[:upper:]' '[:lower:]')
@@ -66,8 +76,10 @@ jobs:
             fi
           fi
           source_ref="$build_ref"
+          constraints_ref="$branch"
           if [ -n "$pr_number" ]; then
             source_ref="refs/pull/${pr_number}/head"
+            constraints_ref="$source_ref"
           fi
           tag="${branch#stable/}"
           tag="${tag//\//-}"
@@ -77,6 +89,7 @@ jobs:
             echo "source_repo=$source_repo"
             echo "build_ref=$build_ref"
             echo "source_ref=$source_ref"
+            echo "constraints_ref=$constraints_ref"
             echo "pr_number=$pr_number"
             echo "tag=$tag"
           } >> "$GITHUB_OUTPUT"
@@ -98,8 +111,8 @@ jobs:
           tags: ${{ env.DOCKERHUB_IMAGE }}:${{ steps.target.outputs.tag }}
           build-args: |
             BRANCH=${{ steps.target.outputs.source_ref }}
-            REPO_URL=https://github.com/opnfv/functest-xtesting
-            CONSTRAINTS_URL=https://raw.githubusercontent.com/${{ github.repository }}/refs/pull/${{ steps.target.outputs.pr_number }}/head/upper-constraints.txt
+            REPO_URL=https://github.com/${{ github.repository }}
+            CONSTRAINTS_URL=https://raw.githubusercontent.com/${{ github.repository }}/${{ steps.target.outputs.constraints_ref }}/upper-constraints.txt
       - name: Start local MinIO and TestDB
         if: steps.target.outputs.enabled == 'true'
         run: |
