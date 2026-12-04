@@ -1,7 +1,7 @@
 FROM alpine:3.21
 
 ARG BRANCH=stable/2025.1
-ARG OPENSTACK_TAG=2025.1-eom
+ARG OPENSTACK_TAG=unmaintained/2025.1
 ARG REPO_URL=https://github.com/opnfv/functest-xtesting
 ARG CONSTRAINTS_URL
 
@@ -9,7 +9,7 @@ RUN apk -U upgrade && \
     apk --no-cache add --update python3 py3-pip py3-wheel bash git mailcap libxml2 libxslt ansible && \
     apk --no-cache add --virtual .build-deps --update \
         python3-dev build-base libxml2-dev libxslt-dev linux-headers && \
-    wget -q -O- https://opendev.org/openstack/requirements/raw/tag/$OPENSTACK_TAG/upper-constraints.txt > upper-constraints.txt && \
+    wget -q -O- https://opendev.org/openstack/requirements/raw/branch/$OPENSTACK_TAG/upper-constraints.txt > upper-constraints.txt && \
     sed -i -E /^packaging==+.*$/d upper-constraints.txt && \
     case $(uname -m) in aarch*|arm*) CFLAGS="-O0" \
         pip3 install --break-system-packages --no-cache-dir \
