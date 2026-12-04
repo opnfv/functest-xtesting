@@ -1,6 +1,8 @@
 name: Tox
 
 on:
+  push:
+    branches-ignore: [master, 'stable/**']
   pull_request:
     branches: [master, 'stable/**']
 
