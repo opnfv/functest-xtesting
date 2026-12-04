@@ -66,7 +66,7 @@ jobs:
       - name: Build and push ${{ env.DOCKERHUB_IMAGE }}:${{ steps.image.outputs.tag }}
         uses: docker/build-push-action@v7
         with:
-          context: .
+          context: docker/core
           file: docker/core/Dockerfile
           push: true
           tags: ${{ env.DOCKERHUB_IMAGE }}:${{ steps.image.outputs.tag }}
